@@ -68,8 +68,8 @@ gcloud run deploy sts-backend \
   --image northamerica-northeast2-docker.pkg.dev/sts-data-portal/cloud-run-source-deploy/sts-backend \
   --region northamerica-northeast2 \
   --allow-unauthenticated \
-  --memory 2Gi \
-  --cpu 1 \
+  --memory 4Gi \
+  --cpu 2 \
   --min-instances 0 \
   --max-instances 2 \
   --concurrency 4 \
