@@ -17,11 +17,12 @@ Optional:
 
 import json
 import os
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from google import genai
 from google.genai import types
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from database_session import get_db_session
 from routes.graphql import schema
@@ -32,6 +33,9 @@ GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-pro")
 
 # Stop after this many tool calls so a confused model can't loop forever.
 MAX_TOOL_ROUNDS = 6
+
+# Maximum number of prior messages to include for multi-turn context.
+MAX_HISTORY_MESSAGES = 10
 
 # Cut very large query results down so we don't overflow the model's context.
 MAX_RESULT_CHARACTERS = 20000
@@ -63,7 +67,7 @@ Rules:
 - Format answers with simple Markdown only. Do not use LaTex.
 - In tables, fill in every cell of every row. Never leave a cell blank to
   mean "same as the row above"; repeat the value instead.
-- Always respond in a tabular format instead of listing out information
+- Respond in a tabular format when a bulleted list would be used.
 - Round numerical outputs to the nearest 3rd decimal place.
 - As soon as a query result answers the question, write your answer. Don't
   run extra queries to double-check results you already have.
@@ -71,6 +75,9 @@ Rules:
   just tell the client the data is missing.
 - Unless explicitly requested by the user, do not provide context on the type
   of SQL queries that are being formulated or how they are being formulated.
+- Use conversation history to resolve follow-up references (e.g. "those
+  samples", "that dataset", "now filter by female"), but if the user asks a
+  new standalone question, do not carry over old filters unless asked.
 """
 
 # Switch out format rule to this if agent output is incorrectly formatted: Format answers with simple Markdown only: headings, **bold**, and bullet or numbered lists. Do not use tables.
@@ -95,8 +102,15 @@ run_graphql_query_tool = types.Tool(
 )
 
 
+class ChatTurn(BaseModel):
+    role: Literal["user", "model"]
+    text: str
+    queries: list[str] = Field(default_factory=list)
+
+
 class ChatRequest(BaseModel):
     prompt: str
+    history: list[ChatTurn] = Field(default_factory=list)
 
 
 def run_graphql_query(query: str, session) -> str:
@@ -114,6 +128,26 @@ def run_graphql_query(query: str, session) -> str:
             output_text[:MAX_RESULT_CHARACTERS] + " ...(truncated, use a smaller limit)"
         )
     return output_text
+
+
+def build_conversation(request: ChatRequest) -> list[types.Content]:
+    """Build the AI content list from prior chat turns and the current prompt."""
+    conversation: list[types.Content] = []
+
+    for turn in request.history[-MAX_HISTORY_MESSAGES:]:
+        text = turn.text
+        if turn.role == "model" and turn.queries:
+            queries_block = "\n".join(turn.queries)
+            text = f"[GraphQL queries executed for this turn:\n{queries_block}\n]\n\n{text}"
+
+        conversation.append(
+            types.Content(role=turn.role, parts=[types.Part(text=text)])
+        )
+
+    conversation.append(
+        types.Content(role="user", parts=[types.Part(text=request.prompt)])
+    )
+    return conversation
 
 
 # A plain "def" (not async) so FastAPI runs it in a thread; the Gemini
@@ -137,7 +171,7 @@ def chat(request: ChatRequest, session=Depends(get_db_session)):
     )
 
     # The running conversation we send to Gemini each round.
-    conversation = [types.Content(role="user", parts=[types.Part(text=request.prompt)])]
+    conversation = build_conversation(request)
     queries_run = []
 
     for round_number in range(MAX_TOOL_ROUNDS + 1):
