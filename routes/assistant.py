@@ -60,12 +60,17 @@ Rules:
   study has it but it is not available in the portal.
 - Only state facts about the portal's data that came from a query result.
   If the data can't answer the question, say so plainly. Never make up data.
-- As soon as a query result answers the question, write your answer. Don't
-  run extra queries to double-check results you already have.
 - Format answers with simple Markdown only. Do not use LaTex.
 - In tables, fill in every cell of every row. Never leave a cell blank to
   mean "same as the row above"; repeat the value instead.
-- Do not round any outputs, rather, provide the full floats
+- Always respond in a tabular format instead of listing out information
+- Round numerical outputs to the nearest 3rd decimal place.
+- As soon as a query result answers the question, write your answer. Don't
+  run extra queries to double-check results you already have.
+- If data is ever missing, don't report back results from the internet,
+  just tell the client the data is missing.
+- Unless explicitly requested by the user, do not provide context on the type
+  of SQL queries that are being formulated or how they are being formulated.
 """
 
 # Switch out format rule to this if agent output is incorrectly formatted: Format answers with simple Markdown only: headings, **bold**, and bullet or numbered lists. Do not use tables.
