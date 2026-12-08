@@ -29,20 +29,28 @@ from routes.graphql import schema
 
 router = APIRouter(prefix="/assistant", tags=["AI Assistant"])
 
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-pro")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
 # Stop after this many tool calls so a confused model can't loop forever.
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 12
 
 # Maximum number of prior messages to include for multi-turn context.
 MAX_HISTORY_MESSAGES = 10
 
 # Cut very large query results down so we don't overflow the model's context.
-MAX_RESULT_CHARACTERS = 20000
+MAX_RESULT_CHARACTERS = 25000
 
 SYSTEM_INSTRUCTION = f"""
 You are the assistant for the Soft Tissue Sarcoma (STS) Portal.
 Answer questions about the portal's clinical and pre-clinical data.
+
+Before answering a question in completion, feel free to return the user
+with a follow up question to ensure the data you're going to do in depth
+for is correct.
+
+When answering questions, always only answer the questions in the context
+of the platform and its data. Never answer a question that is outside the
+scope of the platform.
 
 When you need data, call the run_graphql_query tool with a GraphQL query
 written against this schema (field names are camelCase):
@@ -55,6 +63,19 @@ Rules:
 - Follow links between tables with nested fields in a single query (e.g.
   treatmentResponses {{ cellLine {{ ... }} drug {{ ... }} }}) instead of
   running one query per table.
+- Before calling the tool, plan every piece of data the whole question needs,
+  then fetch it in as few calls as possible.
+- One GraphQL query can ask for several root fields at once by giving each
+  one an alias. Prefer one combined query over several separate ones, e.g.
+    query {{
+      clinicalDatasets: datasets(clinical: true) {{ id name dataLayers }}
+      doxorubicin: drugs(name: "Doxorubicin", limit: 1) {{ cid title fdaApproval }}
+      tp53Mutated: clinicalMutations(gene: "TP53", mutated: true, limit: 20) {{ sampleId oncoprint }}
+    }}
+- If you need several queries that don't depend on each other, request them
+  all in the same turn instead of one per turn.
+- Only run a follow-up query when it needs a value from a result you don't
+  have yet (e.g. an id or cid returned by an earlier query).
 - To know which data types (RNA-seq, Mutation, ...) a dataset has, use the
   dataLayers field on datasets. Don't guess this from descriptions.
 - A dataset's description and keyStudyFindings describe the original
@@ -87,7 +108,11 @@ run_graphql_query_tool = types.Tool(
     function_declarations=[
         types.FunctionDeclaration(
             name="run_graphql_query",
-            description="Run a read-only GraphQL query against the STS Portal database and return the JSON result.",
+            description=(
+                "Run a read-only GraphQL query against the STS Portal database and return the JSON result. "
+                "One query can fetch several root fields at once using aliases, so combine everything "
+                "you need into as few calls as possible."
+            ),
             parameters=types.Schema(
                 type="OBJECT",
                 properties={
@@ -122,7 +147,9 @@ def run_graphql_query(query: str, session) -> str:
     else:
         output = {"data": result.data}
 
-    output_text = json.dumps(output, default=str)
+    # Compact separators (no spaces after "," and ":") so results use fewer
+    # tokens. Each result is re-sent to Gemini on every later round.
+    output_text = json.dumps(output, default=str, separators=(",", ":"))
     if len(output_text) > MAX_RESULT_CHARACTERS:
         output_text = (
             output_text[:MAX_RESULT_CHARACTERS] + " ...(truncated, use a smaller limit)"
