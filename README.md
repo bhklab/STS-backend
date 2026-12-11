@@ -69,8 +69,8 @@ gcloud run deploy sts-backend \
   --region northamerica-northeast2 \
   --allow-unauthenticated \
   --memory 4Gi \
-  --cpu 2 \
-  --min-instances 0 \
+  --cpu 1 \
+  --min-instances 1 \
   --max-instances 2 \
   --concurrency 4 \
   --execution-environment gen2 \
