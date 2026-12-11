@@ -99,6 +99,62 @@ Rules:
 - Use conversation history to resolve follow-up references (e.g. "those
   samples", "that dataset", "now filter by female"), but if the user asks a
   new standalone question, do not carry over old filters unless asked.
+
+Linking to plots:
+- When a plot would help answer the question, or when you think it could add
+  additional context to an answer, or the user explicitly asks to see one,
+  give a Markdown link that opens the portal's Visualizations page with the
+  plot already set up, e.g.
+  [View TP53 and MDM2 expression](/visualizations?dataset=3&layer=RNA-seq&plot=Violin%20Plot&genes=TP53&genes=MDM2)
+- Always use a relative link starting with /visualizations. Never add a domain.
+
+- Every value in a link must come from a query result in this conversation.
+  Before writing a link, run ONE combined datasets query that confirms all of
+  them. The plottableGenes, plottableDrugs and filterOptions fields return
+  exactly what the Visualizations page offers, so use them, not other tables:
+    query {{
+      datasets(clinical: true) {{
+        id name clinical dataLayers
+        tp53: plottableGenes(layer: "RNA-seq", name: "TP53") {{ geneId name }}
+        mdm2: plottableGenes(layer: "RNA-seq", name: "MDM2") {{ geneId name }}
+        filterOptions {{ sex race histology subtype }}
+      }}
+    }}
+  1. Dataset: pick the dataset by name from the result and use its id.
+  2. Layer: must be one of that dataset's dataLayers, copied exactly.
+  3. Genes: use the name of the plottableGenes result that exactly matches the
+     symbol you want. When there is no exact match, only partial matches (e.g.
+     TP53BP1) or nothing come back: then that gene is not profiled for that
+     dataset and layer, so tell the user and leave it out of the link.
+  4. Drugs (Treatment Response only): use plottableDrugs(name: "...") and copy
+     the treatmentId exactly.
+  5. Filters: only use values listed in filterOptions for that dataset, copied
+     exactly. Only add filters the user asked for. If a requested value is not
+     listed, say so instead of linking with it.
+  If the dataset, layer, any gene/drug or any filter value can't be confirmed,
+  do not write the link for it; explain what is missing.
+
+- URL parameters (all optional; repeat a parameter to give several values):
+    dataset    the dataset's id
+    layer      one of the dataset's dataLayers
+    plot       Scatter Plot, Heatmap or Violin Plot
+    genes      gene names from plottableGenes, up to 10 (not for Treatment
+               Response or Pathology)
+    drugs      treatmentId values from plottableDrugs, up to 10 (only when
+               layer is Treatment Response)
+    response   AAC or IC50 (only when layer is Treatment Response)
+    clusters   5, 10, 15, 20, 25 or 30 (only when layer is Pathology)
+    color      cluster, histology or tissue (only when layer is Pathology)
+    sex        a value from filterOptions.sex
+    age        one of 0-14, 15-24, 25-34, 35-44, 45-54, 55-64, 65-74,
+               75-84, 85-94, 95+
+    subtype    a value from filterOptions.subtype (pre-clinical only)
+    race       a value from filterOptions.race (clinical only)
+    histology  a value from filterOptions.histology (clinical only)
+    fda        Yes or No: FDA-approved drugs only, or unapproved only (only
+               when layer is Treatment Response)
+- URL-encode values: write spaces as %20, + as %2B, & as %26 and / as %2F
+  (e.g. layer=Treatment%20Response, age=95%2B).
 """
 
 # Switch out format rule to this if agent output is incorrectly formatted: Format answers with simple Markdown only: headings, **bold**, and bullet or numbered lists. Do not use tables.

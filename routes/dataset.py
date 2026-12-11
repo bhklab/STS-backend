@@ -20,6 +20,8 @@ from models.tables import (
     ClinicalRPPA,
     ClinicalMethylation,
     ClinicalSlide,
+    PreClinicalCellLine,
+    PreClinicalCellLineInfo,
 )
 from models.data_layers import (
     pre_clinical_data_layers,
@@ -345,11 +347,21 @@ async def get_all_genes(
     ),
     session=Depends(get_db_session),
 ):
+    return find_available_genes(dataset_id, molecular_profile, session)
+
+
+def find_available_genes(dataset_id: int, molecular_profile: str, session) -> list[dict]:
+    """
+    The genes (or antigens, miRNAs, probes) that can be plotted for a dataset's data layer,
+    as {"gene_id", "name"} rows. This is the list the Visualizations page offers, and the
+    AI assistant checks it (through GraphQL) before linking to a plot.
+    """
     clinical = get_clinical_status(dataset_id, session)
 
     if clinical:
         model = clinical_data_layers.get(molecular_profile)
-        if not model:
+        # Pathology is slide images, so it has no genes to choose from
+        if not model or molecular_profile == "Pathology":
             return []
 
         if molecular_profile == "RPPA":
@@ -397,9 +409,14 @@ async def get_all_genes(
             )
 
     else:
+        model = pre_clinical_molecular_layers.get(molecular_profile)
+        if not model:
+            # Not a gene-based layer (e.g. Treatment Response) or an unknown name
+            return []
+
         gene_sub_query = (
-            session.query(pre_clinical_data_layers[molecular_profile].gene_id)
-            .join(PreClinicalSample, pre_clinical_data_layers[molecular_profile].sample_id == PreClinicalSample.id)
+            session.query(model.gene_id)
+            .join(PreClinicalSample, model.sample_id == PreClinicalSample.id)
             .filter(PreClinicalSample.dataset_id == dataset_id)
             .distinct()
             .subquery()
@@ -426,6 +443,11 @@ async def get_all_drugs(
     ),
     session=Depends(get_db_session),
 ):
+    return find_available_drugs(dataset_id, session)
+
+
+def find_available_drugs(dataset_id: int, session) -> list[dict]:
+    """The drugs with treatment response data in a dataset, as {"treatment_id", "cid"} rows."""
     clinical = get_clinical_status(dataset_id, session)
 
     if clinical:
@@ -442,6 +464,46 @@ async def get_all_drugs(
     rows = [{"treatment_id": row[0], "cid": row[1]} for row in rows]
 
     return rows
+
+def find_filter_options(dataset_id: int, session) -> dict[str, list[str]]:
+    """
+    Every value the Visualizations page's sample / cell line filters can match for a dataset.
+    Clinical datasets have sex, race and histology; pre-clinical datasets have sex and
+    subtype (the cell line's OncoTree second_level). Filters a dataset doesn't have are empty.
+    """
+    def distinct_values(column, query) -> list[str]:
+        rows = query.filter(column.isnot(None)).distinct().all()
+        return sorted(str(row[0]) for row in rows)
+
+    options = {"sex": [], "race": [], "histology": [], "subtype": []}
+
+    if get_clinical_status(dataset_id, session):
+        for name, column in [
+            ("sex", ClinicalSample.sex),
+            ("race", ClinicalSample.race),
+            ("histology", ClinicalSample.histology),
+        ]:
+            query = session.query(column).filter(ClinicalSample.dataset_id == dataset_id)
+            options[name] = distinct_values(column, query)
+    else:
+        sex_query = session.query(PreClinicalCellLine.sex).filter(
+            PreClinicalCellLine.dataset_id == dataset_id
+        )
+        options["sex"] = distinct_values(PreClinicalCellLine.sex, sex_query)
+
+        # Subtype lives on the cell line info table, linked by accession
+        subtype_query = (
+            session.query(PreClinicalCellLineInfo.second_level)
+            .join(
+                PreClinicalCellLine,
+                PreClinicalCellLine.accession == PreClinicalCellLineInfo.accession,
+            )
+            .filter(PreClinicalCellLine.dataset_id == dataset_id)
+        )
+        options["subtype"] = distinct_values(PreClinicalCellLineInfo.second_level, subtype_query)
+
+    return options
+
 
 def get_clinical_status(dataset_id, session=Depends(get_db_session)):
     try:

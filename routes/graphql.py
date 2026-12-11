@@ -27,7 +27,12 @@ from strawberry.fastapi import GraphQLRouter
 from strawberry.types import Info
 
 from database_session import get_db_session
-from routes.dataset import find_available_data_layers
+from routes.dataset import (
+    find_available_data_layers,
+    find_available_drugs,
+    find_available_genes,
+    find_filter_options,
+)
 from models.tables import (
     Dataset,
     PreClinicalGene,
@@ -67,6 +72,18 @@ ANNOTATIONDB_TIMEOUT_SECONDS = 5
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+def match_by_name(rows: list[dict], name: str, get_names) -> list[dict]:
+    """
+    Find rows by name, ignoring upper/lower case. If any row matches exactly, return only
+    those (so "TP53" gives TP53, not TP53BP1 as well). Otherwise return partial matches.
+    """
+    search = name.lower()
+    exact_matches = [row for row in rows if search in [n.lower() for n in get_names(row)]]
+    if exact_matches:
+        return exact_matches
+    return [row for row in rows if any(search in n.lower() for n in get_names(row))]
 
 
 def clamp_limit(limit: int) -> int:
@@ -278,6 +295,29 @@ class GeneType:
     name: str | None
 
 
+@strawberry.type(description="A gene (or antigen / miRNA / probe) that can be plotted.")
+class PlottableGeneType:
+    gene_id: str
+    name: str | None
+
+
+@strawberry.type(description="A drug that can be plotted. Use treatmentId in plot links.")
+class PlottableDrugType:
+    treatment_id: str
+    cid: str | None
+
+
+@strawberry.type(
+    description="Filter values found in a dataset. Clinical datasets have sex, race and "
+    "histology; pre-clinical datasets have sex and subtype. Filters a dataset lacks are empty."
+)
+class FilterOptionsType:
+    sex: list[str]
+    race: list[str]
+    histology: list[str]
+    subtype: list[str]
+
+
 @strawberry.type(description="A clinical or pre-clinical dataset.")
 class DatasetType:
     id: int
@@ -300,6 +340,52 @@ class DatasetType:
     )
     def data_layers(self, info: Info) -> list[str]:
         return find_available_data_layers(self.id, self.clinical, get_session(info))
+
+    # The next three fields return exactly what the Visualizations page offers in
+    # its selectors and filters, so values found here are safe to put in a plot link.
+
+    @strawberry.field(
+        description="Genes (or antigens / miRNAs / probes) that can be plotted for one of this "
+        "dataset's dataLayers, exactly as the Visualizations page lists them. 'name' is the gene "
+        "symbol or id (case-insensitive): if it matches exactly, only that gene is returned; "
+        "otherwise partial matches are. Empty for Treatment Response and Pathology."
+    )
+    def plottable_genes(
+        self, info: Info, layer: str, name: str | None = None, limit: int = 50
+    ) -> list["PlottableGeneType"]:
+        genes = find_available_genes(self.id, layer, get_session(info))
+        if name:
+            genes = match_by_name(
+                genes, name, lambda gene: [str(gene["name"] or ""), str(gene["gene_id"])]
+            )
+        return [
+            PlottableGeneType(gene_id=str(gene["gene_id"]), name=gene["name"])
+            for gene in genes[: clamp_limit(limit)]
+        ]
+
+    @strawberry.field(
+        description="Drugs with treatment response data in this dataset, exactly as the "
+        "Visualizations page lists them. 'name' is the treatmentId (case-insensitive): if it "
+        "matches exactly, only that drug is returned; otherwise partial matches are."
+    )
+    def plottable_drugs(
+        self, info: Info, name: str | None = None, limit: int = 50
+    ) -> list["PlottableDrugType"]:
+        drugs = find_available_drugs(self.id, get_session(info))
+        if name:
+            drugs = match_by_name(drugs, name, lambda drug: [str(drug["treatment_id"])])
+        return [
+            PlottableDrugType(treatment_id=drug["treatment_id"], cid=drug["cid"])
+            for drug in drugs[: clamp_limit(limit)]
+        ]
+
+    @strawberry.field(
+        description="Every value the Visualizations page's sample / cell line filters can match "
+        "in this dataset."
+    )
+    def filter_options(self, info: Info) -> "FilterOptionsType":
+        options = find_filter_options(self.id, get_session(info))
+        return FilterOptionsType(**options)
 
     @strawberry.field(description="Patient samples (clinical datasets only).")
     def clinical_samples(
