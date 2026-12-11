@@ -20,6 +20,22 @@ class Base(DeclarativeBase):
 
 
 """
+User Table
+"""
+
+
+class User(Base):
+    __tablename__ = "user"
+
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    firstName: Mapped[str] = mapped_column(String(100))
+    lastName: Mapped[str] = mapped_column(String(100))
+    password: Mapped[str] = mapped_column(String(255))
+    privateApproval: Mapped[bool] = mapped_column(Boolean, default=False)
+    admin: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+"""
 Shared tables: used by both clinical and pre-clinical data.
 """
 
